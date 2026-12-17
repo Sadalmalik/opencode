@@ -135,6 +135,8 @@ import { McpSkillPlugin } from "./mcp-skill.js"
 import { VcsHgPlugin } from "./vcs/hg.js"
 import { ToolInputRepairPlugin } from "./tool-input-repair.js"
 import { OptimizePlugin } from "./optimize.js"
+import { ProfilePlugin } from "../profile/plugin.js"
+import { ProfileService } from "../profile/service.js"
 import { VcsGitPlugin } from "./vcs/git.js"
 import { VerbosityPlugin } from "./verbosity.js"
 import { WarmingPlugin } from "./warming.js"
@@ -185,6 +187,7 @@ const nodes = [
   Mcp.node,
   Npm.node,
   Permission.node,
+  ProfileService.node,
   Form.node,
   ProviderRefresh.node,
   Reference.node,
@@ -279,6 +282,7 @@ const post = [
   ConfigInstructionPlugin.Plugin,
   ConfigReferencePlugin.Plugin,
   ConfigAgentPlugin.Plugin,
+  ProfilePlugin.Plugin,
   BrowserPlugin,
   ConfigCommandPlugin.Plugin,
   ConfigObservers.compaction,

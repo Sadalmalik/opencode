@@ -2,6 +2,7 @@ export * as SessionContext from "./context.js"
 
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
+import { Profile } from "../profile/index.js"
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
@@ -39,6 +40,7 @@ import { SessionCwdInstructions } from "./cwd-instructions.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
+import { InstructionState } from "./instruction-state.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
@@ -134,6 +136,7 @@ const layer = Layer.effect(
     const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
     const signatures = yield* ThinkingSignature.Service
+    const profiles = yield* Profile.Service
 
     const resolveModel = (
       session: SessionSchema.Info,
@@ -245,9 +248,47 @@ const layer = Layer.effect(
           mcp: mcpInstructions.load(tools),
           machines: machineInstructions.load(),
           entries: entries.load(sessionID),
+          instructionState: InstructionState.current(db, sessionID),
         },
         { concurrency: "unbounded" },
       )
+      const profile = yield* profiles.get(agent.info.id)
+      const profileInstructions =
+        profile && !profile.builtIn
+          ? Profile.instructions(profile, {
+              flags: new Set(
+                Object.entries(flags.current())
+                  .filter(([, state]) => state.enabled)
+                  .map(([key]) => key),
+              ),
+              tools: new Set(tools.definitions.map((tool) => tool.name)),
+              ...(policyModel
+                ? {
+                    model: {
+                      id: policyModel.id,
+                      provider: policyModel.providerID,
+                      ...("family" in policyModel && policyModel.family ? { family: policyModel.family } : {}),
+                    },
+                  }
+                : {}),
+              env: {
+                local: environment.local,
+                git: location.vcs?.type === "git",
+                platform: process.platform,
+                cwd: cwd ? SessionCwd.format(cwd, cwd.absolute, environment.id) : location.directory,
+              },
+              agent: {
+                id: agent.info.id,
+                hasSystem: agent.info.system !== undefined && agent.info.system.length > 0,
+                permissions: agent.info.permissions,
+              },
+            })
+          : []
+      const activeProfileKeys = new Set(profileInstructions.map((source) => String(source.key)))
+      const staleProfileKeys = Object.keys(loaded.instructionState ?? {}).filter(
+        (key) => key.startsWith("profile/") && !activeProfileKeys.has(key),
+      )
+      const profileSources = Instructions.combine([profileInstructions, Profile.removedSources(staleProfileKeys)])
       return {
         session,
         agent: { ...agent, info: agent.info },
@@ -268,6 +309,7 @@ const layer = Layer.effect(
           loaded.entries,
           // Last: it changes whenever the user switches agents, so the sources above stay cached.
           AgentInstructions.make(agent.info),
+          profileSources,
         ]),
         tools,
         ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
@@ -340,6 +382,7 @@ export const node = makeLocationNode({
     McpInstructions.node,
     McpTool.node,
     EnvSecretInstructions.node,
+    Profile.node,
     ReferenceInstructions.node,
     SessionCwdInstructions.node,
     SessionRunnerModel.node,
