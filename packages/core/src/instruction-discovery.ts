@@ -11,6 +11,8 @@ export class File extends Schema.Class<File>("InstructionDiscovery.File")({
   // An absolute file path, or the URL of a configured remote instruction.
   path: Schema.String,
   content: Schema.String,
+  // Absolute paths of files pulled in by `@path` lines; watched so edits reload the instruction.
+  imports: Schema.optional(Schema.Array(Schema.String)),
 }) {}
 
 const Files = Schema.Array(File)

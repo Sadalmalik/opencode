@@ -56,6 +56,7 @@ export const Plugin = define({
             ]
           : []
       const loaded: { current: Loaded } = { current: { type: "available", files: [] } }
+      const importWatches = yield* FiberMap.make<string>()
       const configured: { sources: string[]; remote: Map<string, InstructionDiscovery.File> } = {
         sources: [],
         remote: new Map(),
@@ -203,6 +204,23 @@ export const Plugin = define({
           ),
         )
 
+      const watchImports = Effect.fn("ConfigInstructionPlugin.watchImports")(function* () {
+        if (!environment.local) return
+        const imports = new Set(
+          loaded.current.type === "available" ? loaded.current.files.flatMap((file) => file.imports ?? []) : [],
+        )
+        for (const entry of Array.from(importWatches)) {
+          if (!imports.has(entry[0])) yield* FiberMap.remove(importWatches, entry[0])
+        }
+        for (const imported of imports) {
+          const updates = yield* watcher.subscribe({ path: imported, type: "file" })
+          yield* FiberMap.run(importWatches, imported, updates.pipe(Stream.runForEach(publish)), {
+            onlyIfMissing: true,
+            startImmediately: true,
+          })
+        }
+      })
+
       const refresh = Effect.fn("ConfigInstructionPlugin.refresh")(
         function* (file?: string) {
           const sources = yield* Effect.all({
@@ -214,6 +232,7 @@ export const Plugin = define({
             Array.isArray(sources.global) && Array.isArray(sources.project) && Array.isArray(sources.configured)
               ? { type: "available", files: [...sources.global, ...sources.project, ...sources.configured] }
               : { type: "unavailable" }
+          yield* watchImports()
           if (!file) return
           yield* Effect.logDebug("instructions rescanned", {
             file,

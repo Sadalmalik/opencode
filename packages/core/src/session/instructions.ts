@@ -18,6 +18,7 @@ import { MessageDecodeError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
+import { SessionInstructionImports } from "./instruction-imports.js"
 
 // Guidance belongs in context; a file this large is not guidance, so it is skipped instead of crowding out history.
 export const MAX_BYTES = 512 * 1024
@@ -53,31 +54,63 @@ export function ancestors(start: string, stop: string | undefined, rules: Platfo
   return dirs
 }
 
-export const readFile = (
+const readRaw = (
   environment: Pick<Environment.Interface, "files" | "available">,
   target: string,
-  displayPath = target,
-): Effect.Effect<InstructionDiscovery.File | Instructions.Unavailable | undefined> =>
+): Effect.Effect<SessionInstructionImports.ReadResult> =>
   !environment.available
-    ? Effect.undefined
+    ? Effect.succeed({ type: "missing" })
     : // One bounded read follows symlinks and rejects oversized targets before decoding.
       Effect.result(environment.files.read(target, { offset: 0, length: MAX_BYTES + 1 })).pipe(
-        Effect.map((file) => {
+        Effect.map((file): SessionInstructionImports.ReadResult => {
           if (Result.isFailure(file))
             return file.failure._tag === "Environment.Failed" && !isAccessDenied(file.failure.cause)
-              ? Instructions.unavailable
-              : undefined
-          if (file.success.info.size > MAX_BYTES || file.success.bytes.byteLength > MAX_BYTES) return undefined
-          return new InstructionDiscovery.File({
-            path: displayPath,
-            content: decoder.decode(file.success.bytes),
-          })
+              ? { type: "unavailable" }
+              : { type: "missing" }
+          if (file.success.info.size > MAX_BYTES || file.success.bytes.byteLength > MAX_BYTES)
+            return { type: "missing" }
+          return { type: "file", content: decoder.decode(file.success.bytes) }
         }),
       )
 
+export const readFile = (
+  environment: Pick<Environment.Interface, "files" | "available" | "path" | "home">,
+  target: string,
+  displayPath = target,
+): Effect.Effect<InstructionDiscovery.File | Instructions.Unavailable | undefined> =>
+  Effect.gen(function* () {
+    const raw = yield* readRaw(environment, target)
+    if (raw.type === "unavailable") return Instructions.unavailable
+    if (raw.type === "missing") return undefined
+    const expanded = yield* SessionInstructionImports.expand({
+      path: target,
+      content: raw.content,
+      host: {
+        resolve: (importPath, fromPath) =>
+          Effect.gen(function* () {
+            if (importPath === "~" || importPath.startsWith("~/") || importPath.startsWith("~\\")) {
+              if (!environment.home) return undefined
+              const home = yield* environment.home.pipe(Effect.catchCause(() => Effect.undefined))
+              if (!home) return undefined
+              return environment.path.resolve(home, importPath.replace(/^~[\\/]?/, ""))
+            }
+            if (environment.path.isAbsolute(importPath)) return environment.path.normalize(importPath)
+            return environment.path.resolve(environment.path.dirname(fromPath), importPath)
+          }),
+        read: (filepath) => readRaw(environment, filepath),
+      },
+    })
+    if (expanded.type === "unavailable") return Instructions.unavailable
+    return new InstructionDiscovery.File({
+      path: displayPath,
+      content: expanded.content,
+      ...(expanded.imports.length > 0 ? { imports: expanded.imports } : {}),
+    })
+  })
+
 /** Reads candidate paths in priority order; returns the first found file, `unavailable`, or `undefined`. */
 export const readFirst = (
-  environment: Pick<Environment.Interface, "files" | "available">,
+  environment: Pick<Environment.Interface, "files" | "available" | "path" | "home">,
   targets: ReadonlyArray<string>,
   formatPath: (filepath: string) => string = (filepath) => filepath,
 ): Effect.Effect<InstructionDiscovery.File | Instructions.Unavailable | undefined> =>
@@ -87,7 +120,7 @@ export const readFirst = (
 
 /** Walks upward through `environment.files`, picking the highest-priority instruction file per directory. */
 export const discoverUp = Effect.fn("SessionInstructions.discoverUp")(function* (options: {
-  readonly environment: Pick<Environment.Interface, "files" | "path" | "available">
+  readonly environment: Pick<Environment.Interface, "files" | "path" | "home" | "available">
   readonly start: string
   readonly stop?: string
   readonly names: ReadonlyArray<string>
